@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Interpretador NHT</title>
+<style>
+  :root{
+    --bg:#0f1724;
+    --card:#0b1220;
+    --accent:#0ea5e9;
+    --muted:#94a3b8;
+    --glass: rgba(255,255,255,0.03);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; font-family:Inter, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    background: linear-gradient(180deg,#071029 0%, #0b1220 100%); color:#e6eef8;
+    min-height:100vh; padding:28px;
+  }
+  .wrap{max-width:980px;margin:0 auto}
+  .card{background:var(--card); border-radius:12px; padding:18px; box-shadow:0 6px 24px rgba(0,0,0,0.6); margin-bottom:16px}
+  h1{font-size:20px;margin:0 0 12px 0}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  button{background:var(--accent); color:#042027; border:none; padding:10px 12px; border-radius:8px; cursor:pointer; font-weight:600}
+  input[type=text],textarea,select{background:var(--glass); border:1px solid rgba(255,255,255,0.03); color:inherit; padding:8px 10px; border-radius:8px; min-width:200px}
+  .preview{background:#08121b; padding:16px; border-radius:10px; min-height:240px; margin-top:12px; overflow:auto}
+  .ui-textlabel{display:block;margin:8px 0;font-size:18px}
+  .ui-textbox{display:block;margin:8px 0;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.06)}
+  .ui-button{display:inline-block;margin:8px 6px;padding:8px 12px;border-radius:8px;border:none;cursor:pointer;background:#16a34a;color:white}
+  .img-label{max-width:280px;display:block;margin:8px 0}
+  .small{font-size:13px;color:var(--muted)}
+  pre {white-space:pre-wrap; word-wrap:break-word; background:rgba(255,255,255,0.02); padding:8px; border-radius:6px;}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Interpretador NHT • NHT + NSS + NSHS</h1>
+      <div class="small">Abra este arquivo no navegador. Carregue um .nht ou cole o conteúdo abaixo e clique em "Interpretar".</div>
+      <div style="margin-top:12px" class="row">
+        <input id="fileInput" type="file" accept=".nht,text/plain" />
+        <button id="loadSample">Carregar Exemplo</button>
+        <button id="parseBtn">Interpretar</button>
+        <button id="clearPreview">Limpar Preview</button>
+      </div>
+      <div style="margin-top:12px">
+        <textarea id="nhtEditor" rows="10" style="width:100%; border-radius:8px; padding:10px; font-family:monospace;" placeholder="Cole seu .nht aqui..."></textarea>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1>Preview</h1>
+      <div class="preview" id="preview"></div>
+    </div>
+  </div>
+
+<script>
+const fileInput = document.getElementById('fileInput');
+const nhtEditor = document.getElementById('nhtEditor');
+const parseBtn = document.getElementById('parseBtn');
+const preview = document.getElementById('preview');
+const loadSample = document.getElementById('loadSample');
+const clearPreview = document.getElementById('clearPreview');
+
+fileInput.addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if(!f) return;
+  const txt = await f.text();
+  nhtEditor.value = txt;
+});
+
+loadSample.addEventListener('click', ()=> {
+  nhtEditor.value = `doczin nht
+stylefont="Comic Sans MS"
+title="Site NHT com NSS e NSHS"
+
+ui=textlabel="Bem-vindo ao NHT!"
+ui=textbox=namebox
+ui=button="Salvar"
+
+script nss
+    botao("Salvar") {
+        alerta("Salvando...")
+        chamar_host("salvarDados", valor_textbox("namebox"))
+    }
+endscript
+
+script nshs
+    func salvarDados(valor) {
+        console("NSHS: salvando -> " + valor)
+        retornar("ok")
+    }
+endscript`;
+});
+
+clearPreview.addEventListener('click', ()=> {
+  preview.innerHTML='';
+});
+
+function runInterpreter(raw){
+  preview.innerHTML='';
+  const lines = raw.split(/\r?\n/).map(l=>l.trim());
+  const uiStore = {};
+  const hostFuncs = {};
+  const nssBlocks = [];
+  let fontFamily='';
+  let title='';
+
+  let i=0;
+  while(i<lines.length){
+    let line = lines[i];
+    if(line.toLowerCase().startsWith('script nss')){
+      let block=['script nss'];
+      i++;
+      while(i<lines.length && !lines[i].toLowerCase().startsWith('endscript')){
+        block.push(lines[i]);
+        i++;
+      }
+      nssBlocks.push(block.join('\n'));
+    } else if(line.toLowerCase().startsWith('script nshs')){
+      let block=['script nshs'];
+      i++;
+      while(i<lines.length && !lines[i].toLowerCase().startsWith('endscript')){
+        block.push(lines[i]);
+        i++;
+      }
+      const body = block.slice(1).join('\n');
+      const funcRegex = /func\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)\s*\{([\s\S]*?)\}/g;
+      let m;
+      while((m=funcRegex.exec(body))!==null){
+        const name = m[1];
+        const argsRaw = m[2].trim();
+        const funcBody = m[3];
+        const args = argsRaw === '' ? [] : argsRaw.split(',').map(s=>s.trim());
+        hostFuncs[name] = function(...callArgs){
+          let retValue;
+          function retornar(v){ retValue=v; }
+          const local={};
+          args.forEach((n,idx)=> local[n]=callArgs[idx]);
+          const linesFunc = funcBody.split(/\r?\n/).map(l=>l.trim()).filter(l=>l!=='');
+          for(const l of linesFunc){
+            if(l.startsWith('console(')){
+              const inside = l.slice(8,l.lastIndexOf(')')).trim();
+              const val = evalSimpleExpression(inside, local);
+              console.log(val);
+            } else if(l.startsWith('retornar(')){
+              const inside = l.slice(8,l.lastIndexOf(')')).trim();
+              retValue = evalSimpleExpression(inside, local);
+            }
+          }
+          return retValue;
+        };
+      }
+    } else {
+      if(line.startsWith('stylefont=')) fontFamily=line.split('=')[1].replace(/"/g,'').trim();
+      else if(line.startsWith('title=')) title=line.split('=')[1].replace(/"/g,'').trim();
+      else if(line.startsWith('ui=')){
+        const uiRaw=line.slice(3);
+        if(uiRaw.startsWith('textlabel')){
+          const match = uiRaw.match(/textlabel\s*=\s*"(.*)"/);
+          const val = match ? match[1] : '';
+          const sp = document.createElement('div');
+          sp.className='ui-textlabel';
+          sp.textContent = val;
+          preview.appendChild(sp);
+        } else if(uiRaw.startsWith('textbox')){
+          const match = uiRaw.match(/textbox\s*=\s*([A-Za-z0-9_]*)/);
+          const id = (match && match[1]) ? match[1] : `tb_${Date.now()}_${Math.floor(Math.random()*999)}`;
+          const inp = document.createElement('input');
+          inp.type='text';
+          inp.className='ui-textbox';
+          inp.dataset.nhtid = id;
+          uiStore[id] = inp;
+          preview.appendChild(inp);
+        } else if(uiRaw.startsWith('button')){
+          const match = uiRaw.match(/button\s*=\s*"(.*)"/);
+          const txt = match ? match[1] : 'botao';
+          const btn = document.createElement('button');
+          btn.className='ui-button';
+          btn.textContent = txt;
+          preview.appendChild(btn);
+          if(!uiStore.__buttons) uiStore.__buttons={};
+          if(!uiStore.__buttons[txt]) uiStore.__buttons[txt]=[];
+          uiStore.__buttons[txt].push(btn);
+          btn.addEventListener('click', ()=> {
+            // chamar qualquer função NSS associada ao botão
+            nssBlocks.forEach(block=>{
+              const body = block.split(/\r?\n/).slice(1).join('\n');
+              const regex = new RegExp(`botao\\("${txt}"\\)\\s*\\{([\\s\\S]*?)\\}`,'i');
+              const match2 = body.match(regex);
+              if(match2){
+                const codeLines = match2[1].split(/\r?\n/).map(l=>l.trim()).filter(l=>l!=='');
+                codeLines.forEach(l=>{
+                  if(l.startsWith('console(')){
+                    const inside = l.slice(8,l.lastIndexOf(')')).trim();
+                    console.log(inside);
+                  } else if(l.startsWith('chamar_host(')){
+                    const inside = l.slice(12,l.lastIndexOf(')')).trim().split(',');
+                    const funcName = inside[0].replace(/['"]/g,'').trim();
+                    const arg = inside[1]? inside[1].replace(/['"]/g,'').trim() : '';
+                    if(hostFuncs[funcName]) hostFuncs[funcName](arg);
+                  }
+                });
+              }
+            });
+          });
+        } else if(uiRaw.startsWith('imagelabel')){
+          const match = uiRaw.match(/imagelabel\s*=\s*"(.*)"/);
+          const src = match?match[1]:'';
+          const img=document.createElement('img');
+          img.className='img-label';
+          img.src=src;
+          preview.appendChild(img);
+        }
+      }
+    }
+    i++;
+  }
+
+  if(fontFamily) preview.style.fontFamily = fontFamily;
+  if(title) document.title = title;
+}
+
+function evalSimpleExpression(expr, local){
+  try{
+    const keys = Object.keys(local||{});
+    const vals = Object.values(local||{});
+    const f = new Function(...keys, "return "+expr);
+    return f(...vals);
+  } catch(e){ return expr; }
+}
+
+parseBtn.addEventListener('click', ()=> runInterpreter(nhtEditor.value));
+</script>
+</body>
+</html>
